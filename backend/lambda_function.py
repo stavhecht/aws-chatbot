@@ -15,12 +15,16 @@ User identity (Task 9 / Task 13):
 
 Conversation memory (Task 9):
     The complete history is stored in DynamoDB, but only the six most recent
-    messages + the new prompt are sent to OpenAI, with store=False
-    (no previous_response_id / OpenAI-side conversation state).
+    messages + the new prompt are sent to Gemini. Chat Completions is stateless,
+    so no conversation state is kept on Google's side.
+
+AI provider:
+    Google Gemini (free AI Studio key) through its OpenAI-compatible endpoint,
+    using the `openai` library from the openai Lambda layer.
 
 Environment variables:
-    OPENAI_API_KEY   (required)  OpenAI secret key
-    OPENAI_MODEL     (optional)  default "gpt-4.1-nano"
+    GEMINI_API_KEY   (required)  Google AI Studio API key
+    GEMINI_MODEL     (optional)  default "gemini-flash-lite-latest"
     TABLE_NAME       (required)  DynamoDB table (PK user_id:S, SK ts:N)
     EXPORT_BUCKET    (optional)  S3 bucket for TXT/PDF exports
     HISTORY_LIMIT    (optional)  default 6
@@ -44,7 +48,8 @@ from botocore.config import Config
 # Configuration
 # --------------------------------------------------------------------------- #
 REGION = os.environ.get("AWS_REGION", "us-east-1")
-MODEL = os.environ.get("OPENAI_MODEL", "gpt-4.1-nano")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest")
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 TABLE_NAME = os.environ.get("TABLE_NAME", "ChatHistory")
 EXPORT_BUCKET = os.environ.get("EXPORT_BUCKET", "")
 HISTORY_LIMIT = int(os.environ.get("HISTORY_LIMIT", "6"))
@@ -71,7 +76,7 @@ s3 = boto3.client(
     config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
 )
 
-_openai_client = None  # created lazily, reused across warm invocations
+_ai_client = None  # created lazily, reused across warm invocations
 
 
 class HttpError(Exception):
@@ -98,16 +103,16 @@ def response(status: int, payload: dict) -> dict:
     }
 
 
-def get_openai_client():
-    global _openai_client
-    if _openai_client is None:
-        api_key = os.environ.get("OPENAI_API_KEY")
+def get_ai_client():
+    global _ai_client
+    if _ai_client is None:
+        api_key = os.environ.get("GEMINI_API_KEY")
         if not api_key:
-            raise HttpError(500, "Server misconfigured: OPENAI_API_KEY is not set.")
+            raise HttpError(500, "Server misconfigured: GEMINI_API_KEY is not set.")
         from openai import OpenAI  # provided by the openai Lambda layer
 
-        _openai_client = OpenAI(api_key=api_key, timeout=25.0, max_retries=1)
-    return _openai_client
+        _ai_client = OpenAI(api_key=api_key, base_url=GEMINI_BASE_URL, timeout=25.0, max_retries=1)
+    return _ai_client
 
 
 def parse_body(event: dict) -> dict:
@@ -217,26 +222,26 @@ def handle_chat(event: dict, body: dict) -> dict:
     received_ts = now_us()
 
     history = get_recent_messages(user_id)
-    model_input = [{"role": m["role"], "content": m["content"]} for m in history]
-    model_input.append({"role": "user", "content": user_prompt})
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages += [{"role": m["role"], "content": m["content"]} for m in history]
+    messages.append({"role": "user", "content": user_prompt})
 
-    print(json.dumps({"event": "openai_request", "user_id": user_id,
+    print(json.dumps({"event": "ai_request", "user_id": user_id,
                       "history_messages_sent": len(history), "model": MODEL}))
     try:
-        ai = get_openai_client().responses.create(
+        # Gemini's OpenAI-compatible endpoint has no Responses API, only Chat Completions (stateless).
+        ai = get_ai_client().chat.completions.create(
             model=MODEL,
-            instructions=SYSTEM_PROMPT,
-            input=model_input,
-            max_output_tokens=MAX_OUTPUT_TOKENS,
-            store=False,  # history is managed in DynamoDB, not by OpenAI
+            messages=messages,
+            max_tokens=MAX_OUTPUT_TOKENS,
         )
     except HttpError:
         raise
-    except Exception as exc:  # openai.APIError, timeouts, ...
-        print(json.dumps({"event": "openai_error", "error": repr(exc)}))
+    except Exception as exc:  # openai.APIError (bad key, rate limit), timeouts, ...
+        print(json.dumps({"event": "ai_error", "error": repr(exc)}))
         raise HttpError(502, "The AI service is unavailable right now. Please try again.")
 
-    ai_reply = (ai.output_text or "").strip() or "(no response)"
+    ai_reply = (ai.choices[0].message.content or "").strip() or "(no response)"
     save_messages(user_id, [
         (received_ts, "user", user_prompt),
         (max(now_us(), received_ts + 1), "assistant", ai_reply),

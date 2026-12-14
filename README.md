@@ -1,6 +1,6 @@
 # 🎓 Academic Chat – Full-Stack Serverless Chat Application
 
-AWS Academy lab: **Amplify → API Gateway (REST) → Lambda (Python 3.12) → DynamoDB / S3 / OpenAI**, with Cognito login.
+AWS Academy lab: **Amplify → API Gateway (REST) → Lambda (Python 3.12) → DynamoDB / S3 / Google Gemini**, with Cognito login.
 
 ```mermaid
 flowchart LR
@@ -8,7 +8,7 @@ flowchart LR
     U -- "login (Hosted UI, PKCE)" --> COG["Amazon Cognito"]
     U -- "POST /chat · GET /history · POST /export<br/>Authorization: ID token" --> APIGW["API Gateway REST<br/>Cognito authorizer + CORS"]
     APIGW -- "Lambda proxy" --> L["Lambda academic-chat-api<br/>layers: openai, fpdf2"]
-    L -- "last 6 msgs + prompt, store=False" --> OAI["OpenAI Responses API<br/>gpt-4.1-nano"]
+    L -- "last 6 msgs + prompt (stateless)" --> OAI["Google Gemini<br/>OpenAI-compatible Chat Completions<br/>gemini-flash-lite-latest"]
     L -- "read / write history" --> DDB[("DynamoDB<br/>academic-chat-history")]
     L -- "TXT / PDF + pre-signed URL" --> S3[("S3<br/>exports bucket")]
 ```
@@ -17,15 +17,15 @@ flowchart LR
 
 | Path | Purpose | Lab task |
 |---|---|---|
-| [chatbot.py](chatbot.py) | Console chat with the Responses API (key from `OPENAI_API_KEY`) | 1 |
+| [chatbot.py](chatbot.py) | Console chat with Gemini (key from `GEMINI_API_KEY`) | 1 |
 | [backend/lambda_function.py](backend/lambda_function.py) | Lambda: chat, memory, history, TXT/PDF export, Cognito identity | 2–3, 6, 9, 11–14 |
-| [layers/openai-2.24.0-layer-python-12.zip](layers/) | Provided OpenAI layer | 4–5 |
+| [layers/openai-2.24.0-layer-python-12.zip](layers/) | Provided `openai` layer (used as the client for Gemini's OpenAI-compatible API) | 4–5 |
 | [scripts/build_pdf_layer.sh](scripts/build_pdf_layer.sh) | Builds the `fpdf2` PDF layer for Python 3.12 / x86_64 | 12 |
 | [frontend/index.html](frontend/index.html) + [config.js](frontend/config.js) | "Academic Chat" web UI (login, user name, history, downloads) | 8, 10–15 |
 | [infra/template.yaml](infra/template.yaml) | CloudFormation for everything (uses **LabRole**, no IAM creation) | 4–15 |
 | [scripts/deploy.sh](scripts/deploy.sh) / [destroy.sh](scripts/destroy.sh) | One-command deploy / tear-down | all |
 | [events/](events/) | Ready-made Lambda console test events | 3, 6 |
-| [tests/test_lambda.py](tests/test_lambda.py) | Offline unit tests (fakes for boto3/OpenAI) | – |
+| [tests/test_lambda.py](tests/test_lambda.py) | Offline unit tests (fakes for boto3/Gemini) | – |
 
 ## API
 
@@ -35,12 +35,12 @@ flowchart LR
 | `GET /history` | – | `{"user": "Stav", "messages": [{"role","content","ts"}]}` |
 | `POST /export` | `{"format": "txt" \| "pdf"}` | `{"url": "<pre-signed S3 link, 1h>", "key": "exports/<user>/..."}` |
 
-Errors return `{"error": "..."}` with `400` (missing/invalid input), `401` (not logged in), `404`, `501` (PDF layer missing), `502` (OpenAI failure). All responses include CORS headers.
+Errors return `{"error": "..."}` with `400` (missing/invalid input), `401` (not logged in), `404`, `501` (PDF layer missing), `502` (Gemini failure). All responses include CORS headers.
 
 In **guest mode** (`EnableAuth=false`) the browser also sends `user_id` (random UUID saved in `localStorage`). With **auth enabled** the user is the Cognito `sub` from the verified token, so a body `user_id` is ignored and others can't read your history.
 
 ### DynamoDB design (Task 9)
-Table `academic-chat-history` — partition key `user_id` (S), sort key `ts` (N, epoch µs). Every prompt and answer is stored; for each request the Lambda queries `ScanIndexForward=False, Limit=6`, so OpenAI receives only the **6 most recent messages + the new prompt**, with `store=False` (no `previous_response_id`). CloudWatch logs show `history_messages_sent` for verification.
+Table `academic-chat-history` — partition key `user_id` (S), sort key `ts` (N, epoch µs). Every prompt and answer is stored; for each request the Lambda queries `ScanIndexForward=False, Limit=6`, so Gemini receives only the system prompt + the **6 most recent messages + the new prompt**. Chat Completions is stateless (nothing is stored on Google's side), so the history is managed only in DynamoDB. CloudWatch logs show `history_messages_sent` for verification.
 
 ---
 
@@ -50,7 +50,7 @@ Table `academic-chat-history` — partition key `user_id` (S), sort key `ts` (N,
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install openai
-export OPENAI_API_KEY="sk-..."
+export GEMINI_API_KEY="..."   # free key: https://aistudio.google.com/apikey
 python3 chatbot.py
 ```
 
@@ -58,7 +58,7 @@ python3 chatbot.py
 1. Start the AWS Academy Learner Lab, open **AWS Details → AWS CLI**, and paste the credentials into `~/.aws/credentials` (they expire with the lab session).
 2. Deploy (region `us-east-1`):
    ```bash
-   export OPENAI_API_KEY="sk-..."
+   echo 'GEMINI_API_KEY=...' > .env      # git-ignored; or export it in your shell
    ./scripts/deploy.sh                    # full app with Cognito login (Tasks 13–15)
    # ENABLE_AUTH=false ./scripts/deploy.sh   # guest mode (state of Tasks 7–12)
    ```
@@ -70,10 +70,10 @@ Local frontend test: `cd frontend && python3 -m http.server 8000` → http://loc
 ### Option B – manual console steps (following the lab PDF)
 | Task | What to do |
 |---|---|
-| 2 | Lambda → Create function `open-ai-python-3-12`, runtime **Python 3.12**, role **LabRole**. Paste `backend/lambda_function.py`. Configuration → Env vars: `OPENAI_API_KEY`, `TABLE_NAME`. Timeout → **30 s**. |
+| 2 | Lambda → Create function `open-ai-python-3-12`, runtime **Python 3.12**, role **LabRole**. Paste `backend/lambda_function.py`. Configuration → Env vars: `GEMINI_API_KEY`, `TABLE_NAME`. Timeout → **30 s**. |
 | 3 | Test with [events/chat-valid.json](events/chat-valid.json) → fails with `No module named 'openai'` (expected). |
 | 4–5 | Layers → Create layer `openai-layer`, upload `layers/openai-2.24.0-layer-python-12.zip`, runtime Python 3.12 → add it to the function. |
-| 6 | Re-run the test, plus [chat-missing-prompt.json](events/chat-missing-prompt.json) and [chat-invalid-json.json](events/chat-invalid-json.json) → `400`. |
+| 6 | Re-run the test, plus [chat-missing-prompt.json](events/chat-missing-prompt.json) and [chat-invalid-json.json](events/chat-invalid-json.json) → `400`. With login enabled (`REQUIRE_AUTH=true`), `chat-valid.json` returns `401`; use [chat-logged-in.json](events/chat-logged-in.json), which carries the claims API Gateway would add. |
 | 7 | API Gateway → REST API → resources `/chat` (POST), `/history` (GET), `/export` (POST), each **Lambda proxy integration** → *Enable CORS* on each resource → Deploy to stage `prod`. Test with `curl -X POST <url>/chat -d '{"user_prompt":"hi"}'`. |
 | 8 | Put the invoke URL in `frontend/config.js` (`auth: null`) and open `index.html`. |
 | 9 | DynamoDB → create table (`user_id` String, `ts` Number). Set `TABLE_NAME` env var. |
@@ -94,6 +94,7 @@ Local frontend test: `cd frontend && python3 -m http.server 8000` → http://loc
 - **Unit tests**: `python3 -m unittest discover -s tests -v`
 
 ## Notes
-- Never commit the OpenAI key. It lives only in your shell env and the Lambda env var (`NoEcho` in CloudFormation).
+- Never commit the Gemini key. It lives only in `.env` / your shell env and the Lambda env var (`NoEcho` in CloudFormation).
+- **Lab deviation:** the lab asks for OpenAI's Responses API with `store=False`. This project uses a free Google AI Studio Gemini key instead. Gemini's OpenAI-compatible endpoint offers only Chat Completions, which is stateless, so the "history only from DynamoDB" rule still holds.
 - The PDF uses the built-in Helvetica font, which only supports Latin-1. Characters outside it (emoji, Hebrew) show up as `?` in the PDF; the TXT export keeps full UTF-8.
 - `scripts/destroy.sh` deletes the stack but **keeps** the exports bucket (by design).

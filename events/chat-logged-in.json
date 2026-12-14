@@ -1,0 +1,6 @@
+{
+  "httpMethod": "POST",
+  "resource": "/chat",
+  "body": "{\"user_prompt\":\"What is AWS Lambda?\"}",
+  "requestContext": { "authorizer": { "claims": { "sub": "console-test-user", "name": "Console Test" } } }
+}

@@ -2,11 +2,11 @@
 # One-command deployment of the whole Academic Chat stack to AWS (Learner Lab friendly).
 #
 # Usage:
-#   export OPENAI_API_KEY="sk-..."
+#   export GEMINI_API_KEY="..."        # or put GEMINI_API_KEY=... in .env (git-ignored)
 #   ./scripts/deploy.sh                 # full app with Cognito login (Tasks 1-15)
 #   ENABLE_AUTH=false ./scripts/deploy.sh   # guest mode, no login (Tasks 7-12)
 #
-# Optional env vars: STACK_NAME (academic-chat), AWS_REGION (us-east-1), OPENAI_MODEL (gpt-4.1-nano)
+# Optional env vars: STACK_NAME (academic-chat), AWS_REGION (us-east-1), GEMINI_MODEL (gemini-flash-lite-latest)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,8 +15,9 @@ cd "$ROOT"
 STACK_NAME="${STACK_NAME:-academic-chat}"
 REGION="${AWS_REGION:-us-east-1}"
 ENABLE_AUTH="${ENABLE_AUTH:-true}"
-OPENAI_MODEL="${OPENAI_MODEL:-gpt-4.1-nano}"
-: "${OPENAI_API_KEY:?Please export OPENAI_API_KEY first}"
+if [[ -f .env ]]; then set -a; source .env; set +a; fi
+GEMINI_MODEL="${GEMINI_MODEL:-gemini-flash-lite-latest}"
+: "${GEMINI_API_KEY:?Please export GEMINI_API_KEY (or add it to .env) first}"
 
 export AWS_DEFAULT_REGION="$REGION"
 mkdir -p build
@@ -50,8 +51,8 @@ aws cloudformation deploy \
   --no-fail-on-empty-changeset \
   --parameter-overrides \
     "ProjectName=$STACK_NAME" \
-    "OpenAIApiKey=$OPENAI_API_KEY" \
-    "OpenAIModel=$OPENAI_MODEL" \
+    "GeminiApiKey=$GEMINI_API_KEY" \
+    "GeminiModel=$GEMINI_MODEL" \
     "EnableAuth=$ENABLE_AUTH"
 
 output() {

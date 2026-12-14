@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
   Academic Chat - full-stack serverless chat application
-  (Amplify + API Gateway REST + Lambda + DynamoDB + S3 + Cognito + OpenAI).
+  (Amplify + API Gateway REST + Lambda + DynamoDB + S3 + Cognito + Google Gemini).
   Designed for AWS Academy Learner Lab: uses the pre-existing LabRole, creates no IAM roles.
 
 Parameters:
@@ -10,14 +10,14 @@ Parameters:
     Default: academic-chat
     AllowedPattern: "^[a-z][a-z0-9-]{2,30}$"
     Description: Prefix for resource names (lowercase, no 'aws'/'amazon'/'cognito').
-  OpenAIApiKey:
+  GeminiApiKey:
     Type: String
     NoEcho: true
     MinLength: 20
-    Description: OpenAI API secret key (stored as a Lambda environment variable).
-  OpenAIModel:
+    Description: Google AI Studio (Gemini) API key (stored as a Lambda environment variable).
+  GeminiModel:
     Type: String
-    Default: gpt-4.1-nano
+    Default: gemini-flash-lite-latest
   LabRoleName:
     Type: String
     Default: LabRole
@@ -30,7 +30,7 @@ Parameters:
   HistoryLimit:
     Type: Number
     Default: 6
-    Description: Number of previous messages sent to OpenAI as context.
+    Description: Number of previous messages sent to Gemini as context.
 
 Conditions:
   AuthEnabled: !Equals [!Ref EnableAuth, "true"]
@@ -78,7 +78,7 @@ Resources:
     Type: AWS::Lambda::LayerVersion
     Properties:
       LayerName: openai-layer
-      Description: openai 2.24.0 for Python 3.12
+      Description: openai 2.24.0 for Python 3.12 (client for Gemini's OpenAI-compatible API)
       Content: ../layers/openai-2.24.0-layer-python-12.zip   # uploaded by 'aws cloudformation package'
       CompatibleRuntimes: [python3.12]
       CompatibleArchitectures: [x86_64]
@@ -109,8 +109,8 @@ Resources:
         - !Ref PdfLayer
       Environment:
         Variables:
-          OPENAI_API_KEY: !Ref OpenAIApiKey
-          OPENAI_MODEL: !Ref OpenAIModel
+          GEMINI_API_KEY: !Ref GeminiApiKey
+          GEMINI_MODEL: !Ref GeminiModel
           TABLE_NAME: !Ref ChatHistoryTable
           EXPORT_BUCKET: !Ref ExportBucket
           HISTORY_LIMIT: !Ref HistoryLimit

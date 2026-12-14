@@ -1,6 +1,6 @@
 """Offline unit tests for backend/lambda_function.py.
 
-boto3 and openai are replaced with in-memory fakes, so no AWS account,
+boto3 and openai (used for Gemini) are replaced with in-memory fakes, so no AWS account,
 network access or API key is needed:
 
     python3 -m unittest discover -s tests -v
@@ -66,7 +66,7 @@ class FakeS3:
 
 
 FAKE_TABLE, FAKE_S3 = FakeTable(), FakeS3()
-OPENAI_CALLS = []
+AI_CALLS = []
 
 boto3 = types.ModuleType("boto3")
 boto3.resource = lambda *a, **k: types.SimpleNamespace(Table=lambda name: FAKE_TABLE)
@@ -77,23 +77,25 @@ botocore_config = types.ModuleType("botocore.config")
 botocore_config.Config = lambda **k: None
 
 
-class FakeResponses:
+class FakeCompletions:
     def create(self, **kwargs):
-        OPENAI_CALLS.append(kwargs)
-        if kwargs["input"][-1]["content"] == "FAIL":
+        AI_CALLS.append(kwargs)
+        prompt = kwargs["messages"][-1]["content"]
+        if prompt == "FAIL":
             raise RuntimeError("boom")
-        return types.SimpleNamespace(output_text=f"echo: {kwargs['input'][-1]['content']}")
+        message = types.SimpleNamespace(content=f"echo: {prompt}")
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
 
 
 openai = types.ModuleType("openai")
-openai.OpenAI = lambda **k: types.SimpleNamespace(responses=FakeResponses())
+openai.OpenAI = lambda **k: types.SimpleNamespace(chat=types.SimpleNamespace(completions=FakeCompletions()))
 
 sys.modules.update({
     "boto3": boto3, "boto3.dynamodb": types.ModuleType("boto3.dynamodb"),
     "boto3.dynamodb.conditions": conditions, "botocore": types.ModuleType("botocore"),
     "botocore.config": botocore_config, "openai": openai,
 })
-os.environ.update({"OPENAI_API_KEY": "sk-test", "EXPORT_BUCKET": "test-bucket", "REQUIRE_AUTH": "false"})
+os.environ.update({"GEMINI_API_KEY": "test-key", "EXPORT_BUCKET": "test-bucket", "REQUIRE_AUTH": "false"})
 
 import lambda_function as lf  # noqa: E402
 
@@ -115,7 +117,7 @@ class LambdaTests(unittest.TestCase):
     def setUp(self):
         FAKE_TABLE.items.clear()
         FAKE_S3.objects.clear()
-        OPENAI_CALLS.clear()
+        AI_CALLS.clear()
         lf.REQUIRE_AUTH = False
 
     # ---- Task 2/3/6: input validation & basic response -------------------
@@ -139,7 +141,7 @@ class LambdaTests(unittest.TestCase):
         self.assertEqual(call("POST", "/chat", {"user_prompt": 42})[0], 400)
         self.assertEqual(call("POST", "/chat", {"user_prompt": "x" * 5000})[0], 400)
 
-    def test_openai_failure_returns_502_and_saves_nothing(self):
+    def test_ai_failure_returns_502_and_saves_nothing(self):
         status, _, _ = call("POST", "/chat", {"user_prompt": "FAIL", "user_id": USER_A})
         self.assertEqual(status, 502)
         self.assertEqual(FAKE_TABLE.items, [])
@@ -149,25 +151,24 @@ class LambdaTests(unittest.TestCase):
         self.assertEqual(call("DELETE", "/chat")[0], 404)
 
     # ---- Task 9: memory --------------------------------------------------
-    def test_only_six_recent_messages_are_sent_with_store_false(self):
+    def test_only_six_recent_messages_are_sent(self):
         for i in range(5):
             call("POST", "/chat", {"user_prompt": f"q{i}", "user_id": USER_A})
         self.assertEqual(len(FAKE_TABLE.items), 10)  # full history stored
 
         status, data, _ = call("POST", "/chat", {"user_prompt": "what was my last question?", "user_id": USER_A})
         self.assertEqual(status, 200)
-        sent = OPENAI_CALLS[-1]
-        self.assertFalse(sent["store"])
-        self.assertNotIn("previous_response_id", sent)
-        self.assertEqual(len(sent["input"]), 7)  # 6 history + current prompt
-        self.assertEqual([m["content"] for m in sent["input"][:6]],
+        sent = AI_CALLS[-1]["messages"]
+        self.assertEqual(sent[0]["role"], "system")
+        self.assertEqual(len(sent), 8)  # system + 6 history + current prompt
+        self.assertEqual([m["content"] for m in sent[1:7]],
                          ["q2", "echo: q2", "q3", "echo: q3", "q4", "echo: q4"])
         self.assertEqual(data["history_used"], 6)
 
     def test_users_have_separate_histories(self):
         call("POST", "/chat", {"user_prompt": "I am A", "user_id": USER_A})
         call("POST", "/chat", {"user_prompt": "I am B", "user_id": USER_B})
-        self.assertEqual(len(OPENAI_CALLS[-1]["input"]), 1)  # B saw nothing of A
+        self.assertEqual(len(AI_CALLS[-1]["messages"]), 2)  # system + prompt: B saw nothing of A
         _, hist, _ = call("GET", "/history", query={"user_id": USER_B})
         self.assertEqual([m["content"] for m in hist["messages"]], ["I am B", "echo: I am B"])
 
