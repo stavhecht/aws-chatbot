@@ -1,0 +1,447 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Academic Chat - full-stack serverless chat application
+  (Amplify + API Gateway REST + Lambda + DynamoDB + S3 + Cognito + OpenAI).
+  Designed for AWS Academy Learner Lab: uses the pre-existing LabRole, creates no IAM roles.
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: academic-chat
+    AllowedPattern: "^[a-z][a-z0-9-]{2,30}$"
+    Description: Prefix for resource names (lowercase, no 'aws'/'amazon'/'cognito').
+  OpenAIApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 20
+    Description: OpenAI API secret key (stored as a Lambda environment variable).
+  OpenAIModel:
+    Type: String
+    Default: gpt-4.1-nano
+  LabRoleName:
+    Type: String
+    Default: LabRole
+    Description: Existing IAM role used by Lambda (AWS Academy provides LabRole).
+  EnableAuth:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: "true = Cognito login + secured API (Tasks 13-15). false = guest mode (Tasks 7-12)."
+  HistoryLimit:
+    Type: Number
+    Default: 6
+    Description: Number of previous messages sent to OpenAI as context.
+
+Conditions:
+  AuthEnabled: !Equals [!Ref EnableAuth, "true"]
+
+Resources:
+  # ------------------------------------------------------------------ #
+  # Storage
+  # ------------------------------------------------------------------ #
+  ChatHistoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${ProjectName}-history"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: ts
+          AttributeType: N
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: ts
+          KeyType: RANGE
+
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain          # exported files are kept for future use
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectName}-exports-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # ------------------------------------------------------------------ #
+  # Lambda layers + function
+  # ------------------------------------------------------------------ #
+  OpenAILayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: openai-layer
+      Description: openai 2.24.0 for Python 3.12
+      Content: ../layers/openai-2.24.0-layer-python-12.zip   # uploaded by 'aws cloudformation package'
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [x86_64]
+
+  PdfLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: fpdf2-layer
+      Description: fpdf2 (PDF generation) for Python 3.12
+      Content: ../layers/fpdf2-layer-python-3-12.zip        # built by scripts/build_pdf_layer.sh
+      CompatibleRuntimes: [python3.12]
+      CompatibleArchitectures: [x86_64]
+
+  ChatFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-api"
+      Description: Academic Chat backend (chat, history, TXT/PDF export)
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: lambda_function.lambda_handler
+      Code: ../backend                                        # uploaded by 'aws cloudformation package'
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/${LabRoleName}"
+      Timeout: 30
+      MemorySize: 512
+      Layers:
+        - !Ref OpenAILayer
+        - !Ref PdfLayer
+      Environment:
+        Variables:
+          OPENAI_API_KEY: !Ref OpenAIApiKey
+          OPENAI_MODEL: !Ref OpenAIModel
+          TABLE_NAME: !Ref ChatHistoryTable
+          EXPORT_BUCKET: !Ref ExportBucket
+          HISTORY_LIMIT: !Ref HistoryLimit
+          REQUIRE_AUTH: !Ref EnableAuth
+          ALLOWED_ORIGIN: "*"
+
+  # ------------------------------------------------------------------ #
+  # Frontend hosting (Amplify Gen1, manual deployments)
+  # ------------------------------------------------------------------ #
+  AmplifyApp:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Ref ProjectName
+      Description: Academic Chat static frontend
+      Platform: WEB
+
+  AmplifyBranch:
+    Type: AWS::Amplify::Branch
+    Properties:
+      AppId: !GetAtt AmplifyApp.AppId
+      BranchName: main
+      Stage: PRODUCTION
+
+  # ------------------------------------------------------------------ #
+  # Authentication (Cognito user pool + Hosted UI)
+  # ------------------------------------------------------------------ #
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Condition: AuthEnabled
+    Properties:
+      UserPoolName: !Sub "${ProjectName}-users"
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: false
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: false
+          RequireUppercase: false
+      Schema:
+        - Name: email
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+        - Name: name
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Condition: AuthEnabled
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub "${ProjectName}-${AWS::AccountId}"
+      ManagedLoginVersion: 1          # classic Hosted UI, no branding setup required
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: AuthEnabled
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub "${ProjectName}-web"
+      GenerateSecret: false           # public browser client (PKCE)
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs:
+        - !Sub "https://main.${AmplifyApp.DefaultDomain}/"
+        - "http://localhost:8000/"
+      LogoutURLs:
+        - !Sub "https://main.${AmplifyApp.DefaultDomain}/"
+        - "http://localhost:8000/"
+      ExplicitAuthFlows: [ALLOW_REFRESH_TOKEN_AUTH, ALLOW_USER_SRP_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: days
+
+  # ------------------------------------------------------------------ #
+  # API Gateway REST API
+  # ------------------------------------------------------------------ #
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${ProjectName}-api"
+      Description: Academic Chat REST API
+      EndpointConfiguration:
+        Types: [REGIONAL]
+
+  CognitoAuthorizer:
+    Type: AWS::ApiGateway::Authorizer
+    Condition: AuthEnabled
+    Properties:
+      Name: cognito-authorizer
+      RestApiId: !Ref RestApi
+      Type: COGNITO_USER_POOLS
+      IdentitySource: method.request.header.Authorization
+      ProviderARNs:
+        - !GetAtt UserPool.Arn
+
+  ChatResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: chat
+
+  HistoryResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: history
+
+  ExportResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: export
+
+  # --- Lambda proxy methods ---
+  ChatPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref ChatResource
+      HttpMethod: POST
+      AuthorizationType: !If [AuthEnabled, COGNITO_USER_POOLS, NONE]
+      AuthorizerId: !If [AuthEnabled, !Ref CognitoAuthorizer, !Ref "AWS::NoValue"]
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ChatFunction.Arn}/invocations"
+
+  HistoryGetMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref HistoryResource
+      HttpMethod: GET
+      AuthorizationType: !If [AuthEnabled, COGNITO_USER_POOLS, NONE]
+      AuthorizerId: !If [AuthEnabled, !Ref CognitoAuthorizer, !Ref "AWS::NoValue"]
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ChatFunction.Arn}/invocations"
+
+  ExportPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref ExportResource
+      HttpMethod: POST
+      AuthorizationType: !If [AuthEnabled, COGNITO_USER_POOLS, NONE]
+      AuthorizerId: !If [AuthEnabled, !Ref CognitoAuthorizer, !Ref "AWS::NoValue"]
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${ChatFunction.Arn}/invocations"
+
+  # --- CORS pre-flight (OPTIONS) methods ---
+  ChatOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref ChatResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: "200"
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ""
+      MethodResponses:
+        - StatusCode: "200"
+          ResponseModels:
+            application/json: Empty
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  HistoryOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref HistoryResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: "200"
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ""
+      MethodResponses:
+        - StatusCode: "200"
+          ResponseModels:
+            application/json: Empty
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  ExportOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref ExportResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: "200"
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+            ResponseTemplates:
+              application/json: ""
+      MethodResponses:
+        - StatusCode: "200"
+          ResponseModels:
+            application/json: Empty
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # CORS headers also on API Gateway generated errors (e.g. 401 from the authorizer)
+  Default4xxResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref RestApi
+      ResponseType: DEFAULT_4XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+
+  Default5xxResponse:
+    Type: AWS::ApiGateway::GatewayResponse
+    Properties:
+      RestApiId: !Ref RestApi
+      ResponseType: DEFAULT_5XX
+      ResponseParameters:
+        gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
+        gatewayresponse.header.Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - ChatPostMethod
+      - HistoryGetMethod
+      - ExportPostMethod
+      - ChatOptionsMethod
+      - HistoryOptionsMethod
+      - ExportOptionsMethod
+      - Default4xxResponse
+      - Default5xxResponse
+    Properties:
+      RestApiId: !Ref RestApi
+      Description: Initial deployment (scripts/deploy.sh redeploys after every update)
+
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref RestApi
+      DeploymentId: !Ref ApiDeployment
+      StageName: prod
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ChatFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/*/*"
+
+Outputs:
+  ApiUrl:
+    Description: REST API invoke URL (use in frontend/config.js)
+    Value: !Sub "https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  RestApiId:
+    Value: !Ref RestApi
+  AmplifyAppId:
+    Value: !GetAtt AmplifyApp.AppId
+  AmplifyUrl:
+    Description: Public URL of the chat website
+    Value: !Sub "https://main.${AmplifyApp.DefaultDomain}/"
+  FunctionName:
+    Value: !Ref ChatFunction
+  TableName:
+    Value: !Ref ChatHistoryTable
+  ExportBucketName:
+    Value: !Ref ExportBucket
+  CognitoDomain:
+    Condition: AuthEnabled
+    Value: !Sub "https://${ProjectName}-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+  UserPoolId:
+    Condition: AuthEnabled
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Condition: AuthEnabled
+    Value: !Ref UserPoolClient

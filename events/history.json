@@ -1,0 +1,5 @@
+{
+  "httpMethod": "GET",
+  "resource": "/history",
+  "queryStringParameters": { "user_id": "test-user-0001" }
+}

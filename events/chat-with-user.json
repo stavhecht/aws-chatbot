@@ -1,0 +1,5 @@
+{
+  "httpMethod": "POST",
+  "resource": "/chat",
+  "body": "{\"user_prompt\":\"My name is Dana. Remember it.\",\"user_id\":\"test-user-0001\"}"
+}

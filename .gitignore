@@ -1,0 +1,18 @@
+# Build output
+build/
+layers/fpdf2-layer-python-3-12.zip
+Lab - Building a Full-Stack Serverless Chat Application - Advanced.pdf
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets - never commit API keys
+.env
+*.pem
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/

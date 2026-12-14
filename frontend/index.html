@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Academic Chat</title>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --primary-dark: #1d4ed8;
+      --bg: #eef2f7;
+      --card: #ffffff;
+      --user-bubble: #2563eb;
+      --ai-bubble: #f1f5f9;
+      --text: #0f172a;
+      --muted: #64748b;
+      --danger: #dc2626;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .app {
+      width: min(860px, 100vw);
+      height: min(92vh, 900px);
+      background: var(--card);
+      border-radius: var(--radius);
+      box-shadow: 0 10px 40px rgba(15, 23, 42, .12);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      background: linear-gradient(135deg, var(--primary), #7c3aed);
+      color: #fff;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { font-size: 1.25rem; margin: 0; flex: 1; }
+    header .user { font-size: .9rem; opacity: .95; display: flex; align-items: center; gap: 8px; }
+    header .avatar {
+      width: 30px; height: 30px; border-radius: 50%;
+      background: rgba(255,255,255,.25); display: grid; place-items: center; font-weight: 700;
+    }
+    .toolbar {
+      display: flex; gap: 8px; padding: 10px 20px; border-bottom: 1px solid #e2e8f0;
+      align-items: center; flex-wrap: wrap;
+    }
+    .toolbar .spacer { flex: 1; }
+    .toolbar small { color: var(--muted); }
+    button {
+      font: inherit; border: none; border-radius: 10px; cursor: pointer;
+      padding: 9px 16px; background: var(--primary); color: #fff; transition: background .15s;
+    }
+    button:hover:not(:disabled) { background: var(--primary-dark); }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    button.secondary { background: #e2e8f0; color: var(--text); }
+    button.secondary:hover:not(:disabled) { background: #cbd5e1; }
+    button.ghost { background: rgba(255,255,255,.18); color: #fff; padding: 6px 12px; }
+    button.ghost:hover { background: rgba(255,255,255,.3); }
+    #messages {
+      flex: 1; overflow-y: auto; padding: 20px;
+      display: flex; flex-direction: column; gap: 12px; scroll-behavior: smooth;
+    }
+    .msg { display: flex; flex-direction: column; max-width: 78%; }
+    .msg .who { font-size: .75rem; color: var(--muted); margin: 0 6px 3px; }
+    .msg .bubble {
+      padding: 10px 14px; border-radius: var(--radius); line-height: 1.45;
+      white-space: pre-wrap; word-wrap: break-word; unicode-bidi: plaintext;
+    }
+    .msg.user { align-self: flex-end; align-items: flex-end; }
+    .msg.user .bubble { background: var(--user-bubble); color: #fff; border-bottom-right-radius: 4px; }
+    .msg.assistant { align-self: flex-start; }
+    .msg.assistant .bubble { background: var(--ai-bubble); border-bottom-left-radius: 4px; }
+    .msg.error .bubble { background: #fee2e2; color: var(--danger); }
+    .typing .bubble span {
+      display: inline-block; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%;
+      background: var(--muted); animation: blink 1.2s infinite both;
+    }
+    .typing .bubble span:nth-child(2) { animation-delay: .2s; }
+    .typing .bubble span:nth-child(3) { animation-delay: .4s; }
+    @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+    .empty { margin: auto; text-align: center; color: var(--muted); }
+    .empty h2 { color: var(--text); margin-bottom: 6px; }
+    form {
+      display: flex; gap: 10px; padding: 14px 20px; border-top: 1px solid #e2e8f0;
+    }
+    #prompt {
+      flex: 1; font: inherit; padding: 11px 14px; border: 1px solid #cbd5e1;
+      border-radius: 10px; outline: none; resize: none; max-height: 140px;
+    }
+    #prompt:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,.15); }
+    .login {
+      flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px; padding: 30px; text-align: center;
+    }
+    .login p { color: var(--muted); max-width: 420px; }
+    .hidden { display: none !important; }
+    @media (max-width: 600px) {
+      .app { height: 100vh; border-radius: 0; }
+      .msg { max-width: 90%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>🎓 Academic Chat</h1>
+      <div class="user hidden" id="userBox">
+        <div class="avatar" id="avatar">?</div>
+        <span id="userName"></span>
+        <button class="ghost hidden" id="logoutBtn" type="button">Log out</button>
+      </div>
+    </header>
+
+    <!-- Login screen (only when Cognito auth is configured) -->
+    <section class="login hidden" id="loginView">
+      <h2>Welcome to Academic Chat</h2>
+      <p>Log in to continue your conversation on any device. Your chat history is private to your account.</p>
+      <button id="loginBtn" type="button">Log in / Sign up</button>
+    </section>
+
+    <!-- Chat screen -->
+    <div class="toolbar hidden" id="toolbar">
+      <small id="status">Ready</small>
+      <span class="spacer"></span>
+      <button class="secondary" id="txtBtn" type="button">⬇ Download TXT</button>
+      <button class="secondary" id="pdfBtn" type="button">⬇ Download PDF</button>
+    </div>
+    <main id="messages" class="hidden"></main>
+    <form id="chatForm" class="hidden" autocomplete="off">
+      <textarea id="prompt" rows="1" placeholder="Type your message..." dir="auto"></textarea>
+      <button id="sendBtn" type="submit">Send</button>
+    </form>
+  </div>
+
+  <script src="config.js"></script>
+  <script>
+  (() => {
+    "use strict";
+    const CFG = window.CHAT_CONFIG || {};
+    const API = (CFG.apiUrl || "").replace(/\/+$/, "");
+    const AUTH = CFG.auth || null;
+    const REDIRECT_URI = (AUTH && AUTH.redirectUri) || window.location.origin + "/";
+
+    const $ = (id) => document.getElementById(id);
+    const els = {
+      messages: $("messages"), form: $("chatForm"), prompt: $("prompt"), send: $("sendBtn"),
+      toolbar: $("toolbar"), status: $("status"), txt: $("txtBtn"), pdf: $("pdfBtn"),
+      login: $("loginView"), loginBtn: $("loginBtn"), logout: $("logoutBtn"),
+      userBox: $("userBox"), userName: $("userName"), avatar: $("avatar"),
+    };
+
+    // ------------------------------------------------------------------ //
+    // Authentication (Amazon Cognito Hosted UI, OAuth2 code flow + PKCE)
+    // ------------------------------------------------------------------ //
+    const TOKENS_KEY = "academicChat.tokens";
+
+    const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+      .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+    function decodeJwt(token) {
+      const part = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      const bin = atob(part.padEnd(part.length + (4 - part.length % 4) % 4, "="));
+      return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+    }
+
+    async function login() {
+      const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+      const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+      const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+      sessionStorage.setItem("pkce_verifier", verifier);
+      sessionStorage.setItem("pkce_state", state);
+      const params = new URLSearchParams({
+        response_type: "code", client_id: AUTH.clientId, redirect_uri: REDIRECT_URI,
+        scope: "openid email profile", state, code_challenge_method: "S256", code_challenge: challenge,
+      });
+      window.location.assign(`${AUTH.domain}/oauth2/authorize?${params}`);
+    }
+
+    function logout() {
+      localStorage.removeItem(TOKENS_KEY);
+      const params = new URLSearchParams({ client_id: AUTH.clientId, logout_uri: REDIRECT_URI });
+      window.location.assign(`${AUTH.domain}/logout?${params}`);
+    }
+
+    async function tokenRequest(body) {
+      const res = await fetch(`${AUTH.domain}/oauth2/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: AUTH.clientId, ...body }),
+      });
+      if (!res.ok) throw new Error(`Token request failed (${res.status})`);
+      return res.json();
+    }
+
+    function saveTokens(t, previous = {}) {
+      const tokens = {
+        id_token: t.id_token,
+        refresh_token: t.refresh_token || previous.refresh_token,
+        expires_at: Date.now() + (t.expires_in || 3600) * 1000,
+      };
+      localStorage.setItem(TOKENS_KEY, JSON.stringify(tokens));
+      return tokens;
+    }
+
+    async function handleRedirect() {
+      const url = new URL(window.location.href);
+      const code = url.searchParams.get("code");
+      if (!code) return;
+      const state = url.searchParams.get("state");
+      const verifier = sessionStorage.getItem("pkce_verifier");
+      window.history.replaceState({}, document.title, url.pathname);  // clean the URL
+      if (!verifier || state !== sessionStorage.getItem("pkce_state")) throw new Error("Invalid login state");
+      sessionStorage.removeItem("pkce_verifier");
+      sessionStorage.removeItem("pkce_state");
+      saveTokens(await tokenRequest({
+        grant_type: "authorization_code", code, redirect_uri: REDIRECT_URI, code_verifier: verifier,
+      }));
+    }
+
+    async function getIdToken() {
+      let tokens = JSON.parse(localStorage.getItem(TOKENS_KEY) || "null");
+      if (!tokens) return null;
+      if (Date.now() > tokens.expires_at - 60_000) {
+        if (!tokens.refresh_token) return null;
+        try {
+          tokens = saveTokens(await tokenRequest({
+            grant_type: "refresh_token", refresh_token: tokens.refresh_token,
+          }), tokens);
+        } catch {
+          localStorage.removeItem(TOKENS_KEY);
+          return null;
+        }
+      }
+      return tokens.id_token;
+    }
+
+    // Guest mode identity (Task 9): persistent random id per browser.
+    function guestId() {
+      let id = localStorage.getItem("academicChat.userId");
+      if (!id) {
+        id = (crypto.randomUUID ? crypto.randomUUID() : b64url(crypto.getRandomValues(new Uint8Array(16))));
+        localStorage.setItem("academicChat.userId", id);
+      }
+      return id;
+    }
+
+    // ------------------------------------------------------------------ //
+    // API calls
+    // ------------------------------------------------------------------ //
+    async function api(path, { method = "GET", body } = {}) {
+      const headers = { "Content-Type": "application/json" };
+      let url = `${API}${path}`;
+      if (AUTH) {
+        const token = await getIdToken();
+        if (!token) { showLogin(); throw new Error("Session expired - please log in again."); }
+        headers.Authorization = token;
+      } else if (method === "GET") {
+        url += (url.includes("?") ? "&" : "?") + "user_id=" + encodeURIComponent(guestId());
+      } else {
+        body = { ...body, user_id: guestId() };
+      }
+      const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+      let data = {};
+      try { data = await res.json(); } catch { /* non-JSON error */ }
+      if (res.status === 401 && AUTH) { localStorage.removeItem(TOKENS_KEY); showLogin(); }
+      if (!res.ok) throw new Error(data.error || data.message || `Request failed (${res.status})`);
+      return data;
+    }
+
+    // ------------------------------------------------------------------ //
+    // UI
+    // ------------------------------------------------------------------ //
+    function setStatus(text) { els.status.textContent = text; }
+
+    function scrollDown() { els.messages.scrollTop = els.messages.scrollHeight; }
+
+    function showEmpty() {
+      els.messages.innerHTML =
+        '<div class="empty" id="empty"><h2>👋 Hi there!</h2><p>Ask me anything - I remember our recent conversation.</p></div>';
+    }
+
+    function addMessage(role, text) {
+      const empty = $("empty");
+      if (empty) empty.remove();
+      const wrap = document.createElement("div");
+      wrap.className = `msg ${role}`;
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = role === "user" ? "You" : role === "error" ? "Error" : "AI";
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.dir = "auto";
+      bubble.textContent = text;  // textContent -> no HTML injection
+      wrap.append(who, bubble);
+      els.messages.append(wrap);
+      scrollDown();
+      return wrap;
+    }
+
+    function addTyping() {
+      const el = addMessage("assistant", "");
+      el.classList.add("typing");
+      el.querySelector(".bubble").innerHTML = "<span></span><span></span><span></span>";
+      return el;
+    }
+
+    function setBusy(busy) {
+      els.send.disabled = busy;
+      els.prompt.disabled = busy;
+      els.txt.disabled = busy;
+      els.pdf.disabled = busy;
+    }
+
+    function showChat(displayName) {
+      els.login.classList.add("hidden");
+      [els.toolbar, els.messages, els.form, els.userBox].forEach(e => e.classList.remove("hidden"));
+      els.userName.textContent = displayName;
+      els.avatar.textContent = (displayName || "?").trim().charAt(0).toUpperCase();
+      els.logout.classList.toggle("hidden", !AUTH);
+      els.prompt.focus();
+    }
+
+    function showLogin() {
+      [els.toolbar, els.messages, els.form, els.userBox].forEach(e => e.classList.add("hidden"));
+      els.login.classList.remove("hidden");
+    }
+
+    async function loadHistory() {
+      setStatus("Loading history...");
+      try {
+        const data = await api("/history");
+        els.messages.innerHTML = "";
+        if (!data.messages.length) showEmpty();
+        data.messages.forEach(m => addMessage(m.role, m.content));
+        setStatus(data.messages.length ? `Loaded ${data.messages.length} previous messages` : "Ready");
+      } catch (err) {
+        showEmpty();
+        setStatus("Could not load history");
+        console.error(err);
+      }
+    }
+
+    async function sendMessage() {
+      const text = els.prompt.value.trim();
+      if (!text) return;
+      addMessage("user", text);
+      els.prompt.value = "";
+      autoGrow();
+      setBusy(true);
+      setStatus("AI is thinking...");
+      const typing = addTyping();
+      try {
+        const data = await api("/chat", { method: "POST", body: { user_prompt: text } });
+        typing.remove();
+        addMessage("assistant", data.response);
+        setStatus("Ready");
+      } catch (err) {
+        typing.remove();
+        addMessage("error", err.message);
+        setStatus("Error");
+      } finally {
+        setBusy(false);
+        els.prompt.focus();
+      }
+    }
+
+    async function exportHistory(format) {
+      setBusy(true);
+      setStatus(`Preparing ${format.toUpperCase()} file...`);
+      try {
+        const data = await api("/export", { method: "POST", body: { format } });
+        const a = document.createElement("a");
+        a.href = data.url;
+        a.rel = "noopener";
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setStatus(`${format.toUpperCase()} ready - download started`);
+      } catch (err) {
+        setStatus(err.message);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    function autoGrow() {
+      els.prompt.style.height = "auto";
+      els.prompt.style.height = Math.min(els.prompt.scrollHeight, 140) + "px";
+    }
+
+    // Events
+    els.form.addEventListener("submit", (e) => { e.preventDefault(); sendMessage(); });
+    els.prompt.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMessage(); }  // Shift+Enter = new line
+    });
+    els.prompt.addEventListener("input", autoGrow);
+    els.txt.addEventListener("click", () => exportHistory("txt"));
+    els.pdf.addEventListener("click", () => exportHistory("pdf"));
+    els.loginBtn.addEventListener("click", login);
+    els.logout.addEventListener("click", logout);
+
+    // ------------------------------------------------------------------ //
+    // Start-up
+    // ------------------------------------------------------------------ //
+    (async function init() {
+      if (!AUTH) {
+        showChat("Guest");
+        return loadHistory();
+      }
+      try {
+        await handleRedirect();
+      } catch (err) {
+        console.error(err);
+      }
+      const token = await getIdToken();
+      if (!token) return showLogin();
+      const claims = decodeJwt(token);
+      showChat(claims.name || claims.preferred_username || claims.email || claims["cognito:username"]);
+      loadHistory();
+    })();
+  })();
+  </script>
+</body>
+</html>

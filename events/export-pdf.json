@@ -1,0 +1,5 @@
+{
+  "httpMethod": "POST",
+  "resource": "/export",
+  "body": "{\"format\":\"pdf\",\"user_id\":\"test-user-0001\"}"
+}
